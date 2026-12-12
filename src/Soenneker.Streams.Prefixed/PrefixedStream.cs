@@ -26,6 +26,11 @@ public sealed class PrefixedStream : Stream
     /// <param name="prefixLength">The number of valid bytes at the beginning of <paramref name="prefix"/>.</param>
     public PrefixedStream(Stream inner, byte[] prefix, int prefixLength)
     {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(prefix);
+        ArgumentOutOfRangeException.ThrowIfNegative(prefixLength);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(prefixLength, prefix.Length);
+
         _inner = inner;
         _prefix = prefix;
         _prefixLength = prefixLength;
@@ -66,6 +71,8 @@ public sealed class PrefixedStream : Stream
     /// <returns>The result of the operation.</returns>
     public override int Read(byte[] buffer, int offset, int count)
     {
+        ValidateBufferArguments(buffer, offset, count);
+
         if (_prefix is not null)
         {
             int remaining = _prefixLength - _prefixPos;
@@ -119,6 +126,8 @@ public sealed class PrefixedStream : Stream
     /// <returns>A task containing the result of the operation.</returns>
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (_prefix is not null)
         {
             int remaining = _prefixLength - _prefixPos;
