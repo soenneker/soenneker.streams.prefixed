@@ -124,26 +124,37 @@ public sealed class PrefixedStream : Stream
     /// <param name="buffer">The buffer.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task containing the result of the operation.</returns>
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return ValueTask.FromCanceled<int>(cancellationToken);
 
-        if (_prefix is not null)
+        try
         {
-            int remaining = _prefixLength - _prefixPos;
-            if (remaining > 0)
+            if (_prefix is not null)
             {
-                int take = Math.Min(buffer.Length, remaining);
-                _prefix.AsSpan(_prefixPos, take)
-                       .CopyTo(buffer.Span);
-                _prefixPos += take;
-                return take;
+                int remaining = _prefixLength - _prefixPos;
+                if (remaining > 0)
+                {
+                    int take = Math.Min(buffer.Length, remaining);
+                    _prefix.AsSpan(_prefixPos, take).CopyTo(buffer.Span);
+                    _prefixPos += take;
+                    return new ValueTask<int>(take);
+                }
+
+                ReturnPrefix();
             }
 
-            ReturnPrefix();
+            return _inner.ReadAsync(buffer, cancellationToken);
         }
-
-        return await _inner.ReadAsync(buffer, cancellationToken).NoSync();
+        catch (OperationCanceledException ex) when (ex.CancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<int>(ex.CancellationToken);
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<int>(ex);
+        }
     }
 
     /// <summary>
