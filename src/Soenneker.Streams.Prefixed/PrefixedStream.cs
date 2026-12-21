@@ -18,6 +18,10 @@ public sealed class PrefixedStream : Stream
     private readonly int _prefixLength;
     private int _prefixPos;
 
+    // Reuse only completed results, retaining at most one task per reader thread.
+    [ThreadStatic]
+    private static Task<int>? _lastPrefixRead;
+
     /// <summary>
     /// Creates a stream that returns a previously read prefix before continuing with the inner stream.
     /// </summary>
@@ -170,6 +174,16 @@ public sealed class PrefixedStream : Stream
         ValidateBufferArguments(buffer, offset, count);
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<int>(cancellationToken);
+        if (_prefix is not null && _prefixPos < _prefixLength)
+        {
+            int read = Read(buffer, offset, count);
+            Task<int>? cached = _lastPrefixRead;
+            if (cached is not null && cached.Result == read)
+                return cached;
+
+            return _lastPrefixRead = Task.FromResult(read);
+        }
+
         return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
 

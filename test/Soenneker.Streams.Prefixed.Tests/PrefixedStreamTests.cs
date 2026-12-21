@@ -22,4 +22,24 @@ public sealed class PrefixedStreamTests : UnitTest
         await Assert.That(stream.ReadByte()).IsEqualTo(42);
         await Assert.That(stream.ReadByte()).IsEqualTo(7);
     }
+
+    [Test]
+    public async Task Repeated_reads_stop_at_the_end_of_the_prefix()
+    {
+        byte[] prefix = ArrayPool<byte>.Shared.Rent(35);
+        for (int i = 0; i < 35; i++)
+            prefix[i] = (byte)i;
+
+        using var stream = new PrefixedStream(new MemoryStream([99]), prefix, 35);
+        byte[] buffer = new byte[16];
+        foreach (int offset in new[] { 0, 16, 32 })
+        {
+            int read = await stream.ReadAsync(buffer, 0, buffer.Length, CancellationToken.None);
+            if (read != Math.Min(16, 35 - offset) || buffer[0] != offset)
+                throw new InvalidOperationException();
+        }
+
+        if (stream.ReadByte() != 99)
+            throw new InvalidOperationException();
+    }
 }
