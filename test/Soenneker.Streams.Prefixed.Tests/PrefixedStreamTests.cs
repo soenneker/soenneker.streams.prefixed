@@ -42,4 +42,25 @@ public sealed class PrefixedStreamTests : UnitTest
         if (stream.ReadByte() != 99)
             throw new InvalidOperationException();
     }
+
+    [Test]
+    public async Task Array_reads_preserve_offsets_and_short_counts_after_the_prefix()
+    {
+        byte[] prefix = ArrayPool<byte>.Shared.Rent(1);
+        prefix[0] = 42;
+        byte[] data = new byte[35];
+        for (int i = 0; i < data.Length; i++)
+            data[i] = (byte)i;
+
+        using var stream = new PrefixedStream(new MemoryStream(data), prefix, 1);
+        byte[] buffer = new byte[18];
+        await Assert.That(stream.ReadByte()).IsEqualTo(42);
+        foreach (int offset in new[] { 0, 16, 32, 35 })
+        {
+            int read = await stream.ReadAsync(buffer, 1, 16, CancellationToken.None);
+            await Assert.That(read).IsEqualTo(Math.Min(16, data.Length - offset));
+            for (int i = 0; i < read; i++)
+                await Assert.That(buffer[1 + i]).IsEqualTo(data[offset + i]);
+        }
+    }
 }

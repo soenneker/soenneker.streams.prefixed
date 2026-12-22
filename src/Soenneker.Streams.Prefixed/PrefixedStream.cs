@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Buffers;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Extensions.ValueTask;
@@ -20,7 +21,7 @@ public sealed class PrefixedStream : Stream
 
     // Reuse only completed results, retaining at most one task per reader thread.
     [ThreadStatic]
-    private static Task<int>? _lastPrefixRead;
+    private static Task<int>? _lastRead;
 
     /// <summary>
     /// Creates a stream that returns a previously read prefix before continuing with the inner stream.
@@ -174,17 +175,31 @@ public sealed class PrefixedStream : Stream
         ValidateBufferArguments(buffer, offset, count);
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<int>(cancellationToken);
+
         if (_prefix is not null && _prefixPos < _prefixLength)
         {
-            int read = Read(buffer, offset, count);
-            Task<int>? cached = _lastPrefixRead;
-            if (cached is not null && cached.Result == read)
-                return cached;
-
-            return _lastPrefixRead = Task.FromResult(read);
+            int take = Math.Min(count, _prefixLength - _prefixPos);
+            Buffer.BlockCopy(_prefix, _prefixPos, buffer, offset, take);
+            _prefixPos += take;
+            return CompletedRead(take);
         }
 
-        return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        ValueTask<int> pending = ReadAsync(buffer.AsMemory(offset, count), cancellationToken);
+        // Task.FromResult already caches small counts. Only reuse larger inline results.
+        if (count > 8 && pending.Equals(new ValueTask<int>(count)))
+            return CompletedRead(count);
+
+        return pending.AsTask();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Task<int> CompletedRead(int read)
+    {
+        Task<int>? cached = _lastRead;
+        if (cached is not null && cached.Result == read)
+            return cached;
+
+        return _lastRead = Task.FromResult(read);
     }
 
     protected override void Dispose(bool disposing)
