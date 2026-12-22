@@ -202,6 +202,69 @@ public sealed class PrefixedStream : Stream
         return _lastRead = Task.FromResult(read);
     }
 
+    /// <summary>Copies the remaining prefix followed by the inner stream.</summary>
+    public override void CopyTo(Stream destination, int bufferSize)
+    {
+        int remaining = _prefix is null ? 0 : _prefixLength - _prefixPos;
+        if (remaining > bufferSize)
+        {
+            base.CopyTo(destination, bufferSize);
+            return;
+        }
+
+        ValidateCopyToArguments(destination, bufferSize);
+        byte[]? prefix = Interlocked.Exchange(ref _prefix, null);
+        if (prefix is not null)
+        {
+            try
+            {
+                if (remaining > 0)
+                    destination.Write(prefix, _prefixPos, remaining);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(prefix);
+            }
+        }
+
+        _inner.CopyTo(destination, bufferSize);
+    }
+
+    /// <summary>Asynchronously copies the remaining prefix followed by the inner stream.</summary>
+    public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+    {
+        int remaining = _prefix is null ? 0 : _prefixLength - _prefixPos;
+        if (remaining > bufferSize)
+            return base.CopyToAsync(destination, bufferSize, cancellationToken);
+
+        ValidateCopyToArguments(destination, bufferSize);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+
+        return CopyRemainingAsync(destination, bufferSize, remaining, cancellationToken);
+    }
+
+    private async Task CopyRemainingAsync(Stream destination, int bufferSize, int remaining, CancellationToken cancellationToken)
+    {
+        // Detach before handing the array to user code. Disposal must not return it during a pending write.
+        byte[]? prefix = Interlocked.Exchange(ref _prefix, null);
+        if (prefix is not null)
+        {
+            try
+            {
+                if (remaining > 0)
+                    await destination.WriteAsync(prefix.AsMemory(_prefixPos, remaining), cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(prefix);
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await _inner.CopyToAsync(destination, bufferSize, cancellationToken).ConfigureAwait(false);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -226,12 +289,8 @@ public sealed class PrefixedStream : Stream
 
     private void ReturnPrefix()
     {
-        byte[]? p = _prefix;
-        if (p is null)
-            return;
-
-        _prefix = null;
-        ArrayPool<byte>.Shared.Return(p);
+        if (_prefix is not null && Interlocked.Exchange(ref _prefix, null) is { } prefix)
+            ArrayPool<byte>.Shared.Return(prefix);
     }
 
     /// <summary>
